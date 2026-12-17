@@ -1,14 +1,17 @@
-# Zipline — tester-env deployment notes (draft, prospect phase)
+# Zipline — tester-env deployment notes
 
 Upstream: https://github.com/diced/zipline (MIT)
+Fork: https://github.com/sma-rl-dev/zipline (branch `tester-env-baseline`)
 Tested ref: release tag **v4.8.4** @ commit **7f2b2d0c355810a5159ee53c6fd4facbf6043988**
-Checkout: `.work/prospects/zipline` (shallow clone of the tag; deepen not needed for build)
+Canonical checkout: submodule `apps/zipline` in the corpus repo, on branch
+`tester-env-baseline` of the fork (this tree). `.work/prospects/zipline` was the
+prospect-phase scratch clone and is no longer the source of truth.
 
-Status: `build_passed` (source-built server starts and responds; deterministic reset proven).
+Status: `forked_submodule` (fork-backed submodule, deterministic deploy/reset/seed/verify proven from the submodule path).
 
 ## Layout
 
-Everything lives in the prospect checkout `.work/prospects/zipline`:
+Everything lives in this fork checkout (submodule `apps/zipline` in the corpus repo):
 
 - `docker-compose.tester-env.yml` — the tester-env compose stack (project name pinned).
 - `Dockerfile`, `src/`, `drizzle/` — upstream source at v4.8.4, unmodified.
@@ -228,3 +231,57 @@ admin/zipline-admin-2026; URLs dashboard should show docs/changelog/support,
 files list release-notes.txt / onboarding.md / team-directory.txt, folder
 "Release Archive" with 2 files, admin/invites page one 2099 invite, admin/users
 page casey:USER).
+
+## Fork / baseline / submodule integration (fork-integrator, 2026-12-17)
+
+Status: `forked_submodule`. All tester-env tooling now lives inside this fork;
+the prospect checkout `.work/prospects/zipline` is scratch only.
+
+- Fork: https://github.com/sma-rl-dev/zipline, created with
+  `gh repo fork https://github.com/diced/zipline --org sma-rl-dev --remote=false`
+  (org namespace, NOT personal; gh names the fork after the upstream repo, which
+  already matches the slug `zipline`). Verified via `gh repo view
+  sma-rl-dev/zipline`: parent = `diced/zipline`.
+- Branch: `tester-env-baseline`, created at upstream v4.8.4
+  (`7f2b2d0c355810a5159ee53c6fd4facbf6043988`, upstream source unmodified) plus
+  tooling commit `1810f282bdcc24ff2bade9d8faeb50a29d784b39` (docker-compose.tester-env.yml,
+  tester-env, tester-env-seed.mjs, tester-env-seed.json, DEPLOY-SMA.md — the only
+  files added; no build artifacts, no .env secrets). The branch tip is this
+  DEPLOY-SMA.md evidence commit; the exact tip SHA is pinned in the corpus repo
+  (`status/apps/zipline.toml`, `[fork].submodule_commit`).
+- Submodule: added from the corpus repo root with
+  `git submodule add -b tester-env-baseline https://github.com/sma-rl-dev/zipline.git apps/zipline`
+  and checked out at the pushed branch tip; `.gitmodules` + gitlink staged in the
+  corpus repo, uncommitted (corpus convention).
+
+### Fork-path proof (run from the SUBMODULE checkout apps/zipline, not the prospect)
+
+Replaced the prospect-launched stack (same compose project `tester-env-zipline`,
+same image `tester-env-zipline:dev` and volume names):
+
+- `./tester-env reset` -> exit 0: scoped `down -v` (3 volumes + network removed),
+  fresh start, `/api/healthcheck` -> 200 `{"pass":true}`, `/api/setup` ->
+  `{"firstSetup":true}` (first-run state confirmed).
+- `./tester-env seed` -> exit 0: superadmin created via `POST /api/setup`, then
+  URLs/files/folder/invite/second user via the public API; embedded verify PASS.
+- `./tester-env verify` -> exit 0: urls [ok] changelog/docs/support; files [ok]
+  onboarding.md (208B), release-notes.txt (194B), team-directory.txt (105B);
+  folders [ok] Release Archive {release-notes.txt, team-directory.txt}; invites
+  [ok] 2099-01-01T00:00:00.000Z maxUses=50 uses=0; users [ok] admin:SUPERADMIN,
+  casey:USER. "verify PASS: all seeded records match tester-env-seed.json".
+- `curl http://127.0.0.1:8150/api/healthcheck` -> `{"pass":true}`.
+
+### Final stop (browser work complete)
+
+- `./tester-env stop` (CLI's own stop) then
+  `docker compose -f docker-compose.tester-env.yml down -v` (the CLI's reset
+  wipe) from the submodule: containers `tester-env-zipline-zipline-1` and
+  `tester-env-zipline-postgres-1` removed; volumes
+  `tester-env-zipline_pgdata/_uploads/_themes` and network
+  `tester-env-zipline_default` removed; port 8150 closed (curl -> HTTP 000,
+  nothing listening).
+- Verified afterwards: `docker ps -a` shows no tester-env-zipline containers,
+  `docker volume ls` shows no tester-env-zipline volumes, image
+  `tester-env-zipline:dev` (914a79423fd8) kept per the no-rmi reset policy.
+  No alearn/chromium-browser image, chromium-ls* container, or
+  tester-env.launcher=1 tunnel was touched.
