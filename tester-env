@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Zipline - Tester Environment CLI (see docs/APP_CLI_PATTERN.md)
+# Usage: ./tester-env <command>
+# Commands: deploy, reset, seed, verify, stop, logs, status, help
+#
+# All commands are scoped to the compose project pinned in
+# docker-compose.tester-env.yml (name: tester-env-zipline); reset only ever
+# touches that project's containers and volumes (pgdata, uploads, themes).
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.tester-env.yml"
+SEED_SCRIPT="${SCRIPT_DIR}/tester-env-seed.mjs"
+CONTAINER="tester-env-zipline-zipline-1"
+
+PORT="${PORT:-8150}"
+BASE_URL="http://127.0.0.1:${PORT}"
+
+# IMAGE_TAG set by scripts/rl-env to a content-addressed tag so identical
+# (baseline, patch-set) combos share an image. Manual invocations get :dev.
+IMAGE_NAME="${IMAGE_TAG:-tester-env-zipline:dev}"
+
+# Deterministic superadmin (created by the seed harness via POST /api/setup,
+# which only works on a fresh DB - i.e. exactly after ./tester-env reset).
+ZIPLINE_USERNAME="${ZIPLINE_USERNAME:-admin}"
+ZIPLINE_PASSWORD="${ZIPLINE_PASSWORD:-zipline-admin-2026}"
+
+compose() {
+    docker compose -f "${COMPOSE_FILE}" "$@"
+}
+
+# Healthcheck probe; echoes the HTTP status code.
+probe_health() {
+    curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/api/healthcheck"
+}
+
+wait_healthy() {
+    echo "==> Waiting for ${BASE_URL}/api/healthcheck (up to 120s)..."
+    local i
+    for ((i = 1; i <= 60; i++)); do
+        if [[ "$(probe_health)" == "200" ]]; then
+            echo "    healthy: 200 {\"pass\":true}"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "!! App did not become healthy in time. Recent logs:"
+    compose logs --tail 40 zipline || true
+    return 1
+}
+
+# Copies tester-env-seed.mjs into the running app container and runs it in the
+# given mode (seed|verify|snapshot). The script uses only Node built-ins and
+# talks to the in-container app at 127.0.0.1:3000. Exit code propagates.
+run_seed_script() {
+    local mode="$1"
+    docker cp "${SEED_SCRIPT}" "${CONTAINER}:/tmp/tester-env-seed.mjs" >/dev/null
+    docker exec \
+        -e ZIPLINE_BASE='http://127.0.0.1:3000' \
+        -e ZIPLINE_USERNAME="${ZIPLINE_USERNAME}" \
+        -e ZIPLINE_PASSWORD="${ZIPLINE_PASSWORD}" \
+        "${CONTAINER}" \
+        node /tmp/tester-env-seed.mjs "${mode}"
+}
+
+cmd_deploy() {
+    echo "==> Building image ${IMAGE_NAME} from source (compose build)..."
+    compose build
+    echo "==> Starting stack (zipline + postgres) on port ${PORT}..."
+    compose up -d
+    wait_healthy
+    echo "==> Deployment complete. Fresh DB is in first-run state:"
+    echo "    run './tester-env seed' to create the admin + seed data."
+}
+
+# Full deterministic wipe of ONLY this project (data + uploads + themes),
+# then a fresh start: migrations re-apply, /api/setup reports firstSetup=true.
+cmd_reset() {
+    echo "==> Resetting compose project tester-env-zipline (down -v)..."
+    compose down -v
+    echo "==> Starting fresh stack..."
+    compose up -d
+    wait_healthy
+    local setup
+    setup="$(curl -s "${BASE_URL}/api/setup")"
+    if [[ "${setup}" == *'"firstSetup":true'* ]]; then
+        echo "    first-run state confirmed: ${setup}"
+    else
+        echo "!! Expected {\"firstSetup\":true} after reset, got: ${setup}"
+        return 1
+    fi
+    echo "==> Reset complete (empty DB, no users). Run './tester-env seed' next."
+}
+
+cmd_seed() {
+    run_seed_script seed
+}
+
+cmd_verify() {
+    run_seed_script verify
+}
+
+cmd_stop() {
+    echo "==> Stopping containers (data preserved)..."
+    compose stop
+}
+
+cmd_logs() {
+    compose logs --tail 100 -f zipline
+}
+
+cmd_status() {
+    compose ps
+    local health
+    health="$(probe_health)"
+    echo "healthcheck: ${BASE_URL}/api/healthcheck -> ${health}"
+    if [[ "${health}" != "200" ]]; then
+        echo "app not reachable; run './tester-env deploy' or './tester-env reset'"
+        return 1
+    fi
+    echo "setup: ${BASE_URL}/api/setup -> $(curl -s "${BASE_URL}/api/setup")"
+}
+
+cmd_help() {
+    cat <<'EOF'
+Zipline tester-env CLI
+
+Usage: ./tester-env <command>
+
+  deploy   Build the image from source and start the stack (keeps data)
+  reset    Wipe ONLY this compose project (down -v) and start fresh:
+           empty DB, first-run setup state. Pair with 'seed' for determinism.
+  seed     On a fresh DB: create superadmin via POST /api/setup, then seed
+           URLs, files, a folder, an invite, and a second user via the
+           public API. If already seeded, verifies and reports instead.
+  verify   Assert every seeded record exists with expected values (API);
+           exit 0 on match, non-zero on any mismatch.
+  stop     Stop containers (data preserved)
+  logs     Follow zipline container logs
+  status   Show compose ps + healthcheck/setup probes
+
+Env overrides: PORT (default 8150), IMAGE_TAG, ZIPLINE_USERNAME (admin),
+ZIPLINE_PASSWORD (zipline-admin-2026).
+EOF
+}
+
+case "${1:-help}" in
+    deploy) cmd_deploy ;;
+    reset) cmd_reset ;;
+    seed) cmd_seed ;;
+    verify) cmd_verify ;;
+    stop) cmd_stop ;;
+    logs) cmd_logs ;;
+    status) cmd_status ;;
+    help|--help|-h) cmd_help ;;
+    *)
+        echo "Unknown command: ${1}" >&2
+        cmd_help >&2
+        exit 1
+        ;;
+esac

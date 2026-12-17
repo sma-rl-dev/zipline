@@ -1,0 +1,65 @@
+# tester-env deployment for Zipline v4.8.4 (diced/zipline @ 7f2b2d0c355810a5159ee53c6fd4facbf6043988)
+# Compose project name is pinned below so cleanup (down -v) can never touch other projects.
+# Start:  docker compose -f docker-compose.tester-env.yml up -d --build
+# Stop:   docker compose -f docker-compose.tester-env.yml stop
+# Reset:  docker compose -f docker-compose.tester-env.yml down -v  (wipes pgdata, uploads, themes volumes)
+# Logs:   docker compose -f docker-compose.tester-env.yml logs -f zipline
+name: tester-env-zipline
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zipline
+      POSTGRES_PASSWORD: zipline
+      POSTGRES_DB: zipline
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U zipline -d zipline']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  zipline:
+    image: ${IMAGE_TAG:-tester-env-zipline:dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        ZIPLINE_GIT_SHA: '7f2b2d0c355810a5159ee53c6fd4facbf6043988'
+    restart: unless-stopped
+    ports:
+      # publish on all interfaces (corpus convention): the shared chromium-ls* browser
+      # container reaches the app via the docker bridge gateway at http://172.16.0.1:8150/
+      - '8150:3000'
+    environment:
+      CORE_HOSTNAME: '0.0.0.0'
+      CORE_PORT: '3000'
+      # fixed 38-char secret (min 32) - deterministic, never random
+      CORE_SECRET: 'zipline-tester-env-fixed-secret-00000001'
+      DATABASE_URL: 'postgres://zipline:zipline@postgres:5432/zipline'
+      DATASOURCE_TYPE: 'local'
+      # no outbound GitHub call from the app
+      FEATURES_VERSION_CHECKING: 'false'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # named volumes (wiped by `down -v`) instead of bind mounts: docker-created
+      # bind dirs are root-owned and break host-side rm during reset
+      - uploads:/zipline/uploads
+      - './public:/zipline/public' # static assets from source (read-only in practice)
+      - themes:/zipline/themes
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:3000/api/healthcheck']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  pgdata:
+  uploads:
+  themes:

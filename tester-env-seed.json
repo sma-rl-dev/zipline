@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "app": "zipline",
+  "theme": "Northwind Labs - a small internal file-sharing instance (link shortcuts for team sites, release/onboarding files, one archive folder, one standing invite)",
+  "seed_command": "./tester-env seed",
+  "reset_command": "./tester-env reset && ./tester-env seed",
+  "verify_command": "./tester-env verify",
+  "seed_script": "tester-env-seed.mjs",
+  "credentials": {
+    "admin": {
+      "username": "admin",
+      "password": "zipline-admin-2026",
+      "role": "SUPERADMIN",
+      "note": "Created via POST /api/setup, which only works on a fresh DB (i.e. right after ./tester-env reset); ZIPLINE_USERNAME/ZIPLINE_PASSWORD override the CLI defaults."
+    },
+    "casey": {
+      "username": "casey",
+      "password": "zipline-casey-2026",
+      "role": "USER",
+      "note": "Created via POST /api/users (admin only). Verify also asserts this account can log in."
+    }
+  },
+  "records": {
+    "urls": [
+      { "vanity": "docs", "destination": "https://docs.northwind-labs.example/zipline-guide", "enabled": true, "served_at": "/go/docs" },
+      { "vanity": "changelog", "destination": "https://changelog.northwind-labs.example/2026-q4", "enabled": true, "served_at": "/go/changelog" },
+      { "vanity": "support", "destination": "https://support.northwind-labs.example/helpdesk", "enabled": true, "served_at": "/go/support" }
+    ],
+    "files": [
+      { "name": "release-notes.txt", "type": "text/plain", "size": 194, "original_name": true, "folder": "Release Archive" },
+      { "name": "onboarding.md", "type": "text/markdown", "size": 208, "original_name": true, "folder": null },
+      { "name": "team-directory.txt", "type": "text/plain", "size": 105, "original_name": true, "folder": "Release Archive" }
+    ],
+    "folders": [
+      { "name": "Release Archive", "public": false, "files": ["release-notes.txt", "team-directory.txt"] }
+    ],
+    "invites": [
+      { "expires_at": "2099-01-01T00:00:00.000Z", "max_uses": 50, "note": "Long explicit expiry + explicit maxUses so the background clearInvites task never deletes it." }
+    ],
+    "users": [
+      { "username": "admin", "role": "SUPERADMIN" },
+      { "username": "casey", "role": "USER" }
+    ]
+  },
+  "requirements": {
+    "login-gate": {
+      "status": "present",
+      "evidence": "First-run setup is completed deterministically by the seed harness (POST /api/setup admin/zipline-admin-2026); GET /api/setup then returns 403 and login is required for all /api/user routes."
+    },
+    "url-shortcuts": {
+      "status": "present",
+      "evidence": "Three enabled vanity shortcuts docs/changelog/support created via POST /api/user/urls; verify asserts exact vanity, destination, enabled=true, maxViews=null and total count 3. Vanity routes are served under the default URL route prefix /go/ (config.urls.route), e.g. /go/docs -> 302 destination."
+    },
+    "uploaded-files": {
+      "status": "present",
+      "evidence": "Three small deterministic text files (release-notes.txt 194B text/plain, onboarding.md 208B text/markdown, team-directory.txt 105B text/plain) uploaded via POST /api/upload multipart with x-zipline-filename + x-zipline-original-name so stored names, types and sizes are fixed."
+    },
+    "folder-with-file": {
+      "status": "present",
+      "evidence": "Folder 'Release Archive' (private) created via POST /api/user/folders containing release-notes.txt and team-directory.txt; onboarding.md intentionally stays at root for list/breadcrumb contrast. Verify asserts folder name, public=false and exact file membership."
+    },
+    "long-lived-invite": {
+      "status": "present",
+      "evidence": "Invite created via POST /api/auth/invites with expiresAt date=2099-01-01T00:00:00.000Z and maxUses 50; the background clearInvites task only deletes invites that are expired or fully used, so this one persists. Verify asserts expiresAt/maxUses/uses=0/inviter=admin."
+    },
+    "second-user": {
+      "status": "present",
+      "evidence": "User 'casey' (role USER) created via a single POST /api/users by the admin; verify asserts (username, role) via GET /api/users and that casey can authenticate."
+    }
+  },
+  "determinism": {
+    "proof": "Two consecutive reset->seed->verify cycles (plus a third after the final script revision) exited 0 and produced byte-identical stable-field snapshots (urls, files incl. exact sizes, folders + membership, invite expiry/maxUses, users + roles). Re-running seed on an already-seeded DB reports 'already seeded' and verifies instead of duplicating.",
+    "snapshot_command": "docker exec -e ZIPLINE_BASE=http://127.0.0.1:3000 -e ZIPLINE_USERNAME=admin -e ZIPLINE_PASSWORD=zipline-admin-2026 tester-env-zipline-zipline-1 node /tmp/tester-env-seed.mjs snapshot"
+  },
+  "known_nondeterministic_fields": [
+    "url.code (random short code; unused because every seeded URL has a vanity)",
+    "file/folder/invite/user ids (cuid2)",
+    "createdAt/updatedAt timestamps",
+    "session cookie values"
+  ],
+  "caveats": [
+    "The login route is rate-limited (10 requests / 7s); the seed harness retries on HTTP 429.",
+    "GET /api/users only lists roles the caller can interact with, so the superadmin never appears in that list; verify takes the admin identity from the login response.",
+    "POST /api/setup works exactly once per database - this is what makes reset->seed deterministic."
+  ]
+}
